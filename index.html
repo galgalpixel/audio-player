@@ -6,7 +6,7 @@
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
 <title>갈림길 오디오 플레이어</title>
-<meta name="claude:search" content="폴더 구조를 갈림길로 읽어 주는 선택형 오디오 게임 플레이어. 폴더나 zip을 열면 음성이 자막과 함께 재생되고, 끝나면 하위 폴더가 문 모양 선택지로 나온다. 지나온 길로 돌아가기, 이어하기, 선택지 이름 가리기가 있다. 어두운 자주색 화면에 주황색 문. Audio game, ASMR game, 비주얼 노벨식 분기 플레이어.">
+<meta name="claude:search" content="폴더 구조를 갈림길로 읽어 주는 선택형 오디오 게임 플레이어. 폴더나 zip을 열면 음성이 자막과 함께 재생되고, 끝나면 하위 폴더가 문 모양 선택지로 나온다. 지나온 길로 돌아가기, 이어하기, 선택지 이름 가리기, 다른 자막 파일 불러오기가 있다. 어두운 자주색 화면에 주황색 문. Audio game, ASMR game, 비주얼 노벨식 분기 플레이어.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;600&display=swap">
 <style>
 :root{color-scheme:dark;--bg:#3b0d2a;--deep:#270719;--ink:#fff3ea;--soft:#d3a9bd;--door:#d8512c;--door2:#b63d1e;--y:#ffe14a}
@@ -81,12 +81,14 @@ footer{background:var(--deep);padding:10px 16px 12px;display:grid;gap:8px}
 #seek{flex:1;height:32px;margin:0;accent-color:var(--y)}
 .row{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
 #play{min-width:92px}
-@media(max-width:600px){.row{gap:5px}.row button,.row select{padding:0 9px;font-size:15px}}
+#note{text-align:center;font-size:14px;color:var(--y);overflow-wrap:anywhere}
+@media(max-width:600px){.row{gap:5px}.row button,.row select,.row .pick{padding:0 9px;font-size:15px}}
 @media(max-height:480px){header,footer{padding-block:4px}footer{gap:2px}}
 </style>
 <footer id="bar" hidden><div class="time"><span id="cur">0:00</span><input id="seek" type="range" min="0" max="1" step="0.01" value="0" aria-label="재생 위치"><span id="dur">0:00</span></div>
 <div class="row"><button id="back" aria-label="10초 뒤로">−10초</button><button id="play" class="gold">재생</button><button id="fwd" aria-label="10초 앞으로">+10초</button><button id="skip">끝으로 넘기기</button>
-<select id="rate" aria-label="재생 속도"><option value="0.75">0.75배속</option><option value="1" selected>1배속</option><option value="1.25">1.25배속</option><option value="1.5">1.5배속</option><option value="2">2배속</option></select><button id="small" aria-label="자막 작게">가−</button><button id="big" aria-label="자막 크게">가+</button></div></footer>
+<select id="rate" aria-label="재생 속도"><option value="0.75">0.75배속</option><option value="1" selected>1배속</option><option value="1.25">1.25배속</option><option value="1.5">1.5배속</option><option value="2">2배속</option></select><button id="small" aria-label="자막 작게">가−</button><button id="big" aria-label="자막 크게">가+</button>
+<label class="pick">자막 불러오기<input type="file" id="subs" multiple></label><button id="orig" hidden>원래 자막으로</button></div><div id="note" role="status" hidden></div></footer>
 </div><audio id="au"></audio>
 <script>
 {
@@ -98,7 +100,7 @@ const mime=n=>MIME[n.split('.').pop().toLowerCase()]||'',base=n=>n.replace(/\.[^
 const pretty=n=>n.replace(/^[\s←→⇐⇒↓↑]+|[\s←→⇐⇒↓↑]+$/g,'').replace(/^【(.*)】$/,'$1').trim()||n;
 const order=(a,b)=>a.name.localeCompare(b.name,'ko',{numeric:true});
 const fmt=s=>{s=Math.max(0,Math.floor(s||0));const h=Math.floor(s/3600),m=Math.floor(s/60)%60,x=String(s%60).padStart(2,'0');return h?h+':'+String(m).padStart(2,'0')+':'+x:m+':'+x};
-let root=null,node=null,ti=0,key='',been=new Set(),mask=ls.get('mask',false),zoom=ls.get('zoom',1),cues=[],idx=-2,url='',imgUrl='',job=0,saved=0,choosing=false,dragging=false,touched=0,wake=null;
+let root=null,node=null,ti=0,key='',been=new Set(),mask=ls.get('mask',false),zoom=ls.get('zoom',1),cues=[],idx=-2,url='',imgUrl='',job=0,saved=0,mine={},noteT=0,choosing=false,dragging=false,touched=0,wake=null;
 
 function decode(b){
   if(b[0]===0xff&&b[1]===0xfe)return new TextDecoder('utf-16le').decode(b);
@@ -181,7 +183,7 @@ async function load(files){
     const r=build(items);if(!r.has)throw Error('이 안에서 오디오 파일을 찾지 못했어요. 맨 위 폴더를 골랐는지 확인해 주세요.');
     root=r;const name=pretty(r.name||label);key='g:'+name;ls.set('last',name);
     $('title').textContent=name;$('start').hidden=true;$('reopen').hidden=false;$('trail').hidden=false;
-    const s=ls.get(key,{});been=new Set(s.been||[]);
+    const s=ls.get(key,{});been=new Set(s.been||[]);mine=ls.get('sub:'+name,{});
     let at=root;for(const n of s.at||[]){const k=at.dirs.find(d=>d.name===n);if(!k)break;at=k}
     if(at===root&&!s.pos&&!s.choosing)enter(root);
     else if(s.choosing||!at.tracks.length){node=at;ti=Math.max(0,at.tracks.length-1);choices()}
@@ -198,13 +200,13 @@ function trail(){
 }
 const docs=()=>{const a=[];for(let n=node;n;n=n===root?null:n.up)a.push(...n.docs);return a};
 async function start(i,pos,auto){
-  const id=++job,t=node.tracks[i];au.pause();ti=i;choosing=false;cues=[];idx=-2;
+  const id=++job,t=node.tracks[i];au.pause();ti=i;choosing=false;cues=[];idx=-2;note('');$('orig').hidden=true;
   $('choose').hidden=true;$('paper').hidden=true;$('talk').hidden=false;$('bar').hidden=false;trail();lines();
   now.className='msg';now.textContent=t.packed?'압축을 푸는 중이에요…':'불러오는 중이에요…';
   try{
-    const blob=await t.get(),text=t.sub?decode(new Uint8Array(await(await t.sub.get()).arrayBuffer())):'';
+    const blob=await t.get(),c=await cuesOf(t);
     if(id!==job)return;
-    cues=parse(text);lines();
+    cues=c;$('orig').hidden=!mine[tid(node,t)];lines();
     if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(blob);
     au.src=url;au.defaultPlaybackRate=au.playbackRate=+$('rate').value;
     au.onloadedmetadata=()=>{if(id!==job)return;$('seek').max=au.duration||1;$('dur').textContent=fmt(au.duration);if(pos>1&&pos<au.duration-1)au.currentTime=pos;tick()};
@@ -212,6 +214,24 @@ async function start(i,pos,auto){
     now.textContent=base(t.name)+(auto?'':'\n재생을 누르면 이어집니다.');
     if(auto)play();
   }catch(e){if(id===job){now.className='msg';now.textContent=e.message||'이 파일을 열지 못했어요.'}}
+}
+const tid=(n,t)=>n.path+'/'+t.name;
+// 직접 불러온 자막이 있으면 그것을, 없으면 작품에 들어 있는 자막을 쓴다
+async function cuesOf(t){const m=mine[tid(node,t)];return parse(m!=null?m:t.sub?decode(new Uint8Array(await(await t.sub.get()).arrayBuffer())):'')}
+function note(s){clearTimeout(noteT);$('note').textContent=s;$('note').hidden=!s;if(s)noteT=setTimeout(()=>note(''),8000)}
+async function refresh(){const id=job,t=node.tracks[ti],c=await cuesOf(t);if(id!==job)return;cues=c;idx=-2;$('orig').hidden=!mine[tid(node,t)];lines();if(!cues.length){now.className='msg';now.textContent=base(t.name)}tick()}
+async function loadSubs(files){
+  if(!node||choosing||!files.length)return;
+  const n=node,t=n.tracks[ti],got=[];
+  for(const f of files)try{if(f.size<5e6){const text=decode(new Uint8Array(await f.arrayBuffer()));if(parse(text).length)got.push({name:base(f.name.normalize('NFC')),text})}}catch{}
+  if(!got.length)return note('자막을 찾지 못했어요. srt나 vtt 파일인지 확인해 주세요.');
+  let hit=0;
+  if(files.length===1){mine[tid(n,t)]=got[0].text;hit=1}
+  else(function walk(d){for(const x of d.tracks){const g=got.find(g=>g.name===base(x.name)||g.name===x.name);if(g){mine[tid(d,x)]=g.text;hit++}}d.dirs.forEach(walk)})(root);
+  if(!hit)return note('음성과 이름이 같은 자막이 없어요. 지금 음성에 쓸 자막이면 하나만 골라 주세요.');
+  const k='sub:'+key.slice(2);ls.set(k,mine);const kept=JSON.stringify(ls.get(k,{}))===JSON.stringify(mine);
+  if(node===n&&!choosing)await refresh();
+  note((files.length===1?'자막을 바꿨어요.':'음성 '+hit+'개에 자막을 연결했어요.')+(kept?'':' 저장 공간이 부족해서 다음에 열 때는 다시 불러와야 해요.'));
 }
 function choices(){
   job++;choosing=true;au.pause();$('talk').hidden=true;$('lines').hidden=true;$('script').setAttribute('aria-pressed',false);$('script').hidden=true;$('paper').hidden=true;$('choose').hidden=false;$('bar').hidden=true;trail();
@@ -245,6 +265,8 @@ async function sheet(f,b){
   else{const p=document.createElement('pre');p.textContent=decode(new Uint8Array(await o.arrayBuffer()));$('sheet').replaceChildren(p)}}catch{$('sheet').textContent='이 자료를 열지 못했어요.'}
 }
 for(const i of['dir','zip'])$(i).onchange=e=>{const f=[...e.target.files];e.target.value='';load(f)};
+$('subs').onchange=e=>{const f=[...e.target.files];e.target.value='';loadSubs(f)};
+$('orig').onclick=async()=>{delete mine[tid(node,node.tracks[ti])];ls.set('sub:'+key.slice(2),mine);await refresh();note('원래 자막으로 돌렸어요.')};
 $('reopen').onclick=()=>{save();job++;au.pause();root=node=null;for(const i of['talk','choose','lines','paper','bar','trail','docs','script','reopen'])$(i).hidden=true;$('start').hidden=false;$('title').textContent='갈림길 오디오 플레이어';welcome()};
 $('docs').onclick=()=>{if(!$('paper').hidden){$('paper').hidden=true;return}
   const c=document.createElement('button');c.textContent='닫기';c.className='gold';c.onclick=()=>{$('paper').hidden=true};
